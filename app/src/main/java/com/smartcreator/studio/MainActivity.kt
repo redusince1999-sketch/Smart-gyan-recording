@@ -1,224 +1,366 @@
 package com.smartcreator.studio
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.graphics.Bitmap
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import android.graphics.BitmapFactory
+import androidx.lifecycle.lifecycleScope
+import com.smartcreator.studio.branding.BrandingConfig
+import com.smartcreator.studio.branding.FaceCamConfig
+import com.smartcreator.studio.branding.StudioPreferences
+import com.smartcreator.studio.data.ProjectRepository
+import com.smartcreator.studio.data.StudioDatabase
+import com.smartcreator.studio.data.StudioProjectEntity
+import com.smartcreator.studio.data.StudioSettingsStore
+import com.smartcreator.studio.drawing.DrawingCanvasEngine
+import com.smartcreator.studio.export.GalleryExportManager
+import com.smartcreator.studio.presentation.ImageQueueManager
+import com.smartcreator.studio.presentation.SlideItem
+import com.smartcreator.studio.recording.RecordingEngine
+import com.smartcreator.studio.recording.RecordingPhase
+import com.smartcreator.studio.recording.ScreenCaptureService
+import com.smartcreator.studio.ui.dashboard.DashboardScreen
+import com.smartcreator.studio.ui.settings.SettingsScreen
+import com.smartcreator.studio.ui.studio.StudioRecordingScreen
+import com.smartcreator.studio.ui.theme.StudioTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
-
-private val Ink = Color(0xFF111318)
-private val Panel = Color(0xFF1C2029)
-private val Accent = Color(0xFF7C5CFC)
-private data class Stroke(val points: List<Offset>, val color: Color, val width: Float)
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) { StudioApp() } }
-    }
-}
+        enableEdgeToEdge()
 
-@Composable
-private fun StudioApp() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var channel by remember { mutableStateOf("SMART GYAN ACADEMY") }
-    var footer by remember { mutableStateOf("LIKE  •  SUBSCRIBE  •  SHARE") }
-    var images by remember { mutableStateOf(listOf<Uri>()) }
-    var current by remember { mutableIntStateOf(0) }
-    var faceCam by remember { mutableStateOf(false) }
-    var recording by remember { mutableStateOf(false) }
-    var penMode by remember { mutableStateOf(false) }
-    var eraseMode by remember { mutableStateOf(false) }
-    var penColor by remember { mutableStateOf(Color.Red) }
-    var penWidth by remember { mutableFloatStateOf(7f) }
-    var faceSize by remember { mutableFloatStateOf(120f) }
-    var faceX by remember { mutableFloatStateOf(0f) }
-    var faceY by remember { mutableFloatStateOf(0f) }
-    var showBrand by remember { mutableStateOf(true) }
-    var showFooter by remember { mutableStateOf(true) }
-    val strokes = remember { mutableStateListOf<Stroke>() }
-    var activePoints by remember { mutableStateOf(listOf<Offset>()) }
-    var status by remember { mutableStateOf("Ready to create") }
+        val db = StudioDatabase.getInstance(this)
+        val repository = ProjectRepository(this, db.projectDao())
+        val settingsStore = StudioSettingsStore(this)
+        val exportManager = GalleryExportManager(this)
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { picked ->
-        if (picked.isNotEmpty()) { images = images + picked; current = images.lastIndex; status = "${images.size} slides loaded" }
-    }
-    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) status = "Logo selected: ${uri.lastPathSegment ?: "image"} (branding preview placeholder)"
-    }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        faceCam = granted
-        status = if (granted) "Camera permission granted" else "Camera permission denied"
-    }
+        setContent {
+            val scope = rememberCoroutineScope()
+            val projects by repository.observeProjects().collectAsState(initial = emptyList())
+            val preferences by settingsStore.preferencesFlow.collectAsState(initial = StudioPreferences())
 
-    Surface(Modifier.fillMaxSize(), color = Ink) {
-        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(42.dp).background(Accent, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.School, null, tint = Color.White)
+            val recordingEngine = remember { RecordingEngine(this, lifecycleScope) }
+            val recordingState by recordingEngine.state.collectAsState()
+
+            var currentRoute by remember { mutableStateOf("dashboard") }
+            var activeProject by remember { mutableStateOf<StudioProjectEntity?>(null) }
+
+            var branding by remember { mutableStateOf(BrandingConfig()) }
+            var faceCam by remember { mutableStateOf(FaceCamConfig()) }
+
+            val queueManager = remember { ImageQueueManager() }
+            val slidesState = remember { mutableStateListOf<SlideItem>() }
+            var currentSlideIndex by remember { mutableStateOf(0) }
+            var currentSlideBitmap by remember { mutableStateOf<Bitmap?>(null) }
+            var slideLoadToken by remember { mutableStateOf(0) }
+
+            val drawingEngine = remember { DrawingCanvasEngine() }
+
+            LaunchedEffect(currentSlideIndex, slidesState.size, slideLoadToken) {
+                val activeSlide = queueManager.currentSlide()
+                if (activeSlide == null) {
+                    currentSlideBitmap = null
+                    return@LaunchedEffect
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(channel, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("EDUCATIONAL VIDEO STUDIO", color = Color.LightGray, fontSize = 9.sp, letterSpacing = 1.sp)
+                // Show cached bitmap immediately for zero-lag sliding
+                queueManager.getCachedBitmap(activeSlide)?.let { cached ->
+                    currentSlideBitmap = cached
                 }
-                IconButton(onClick = { logoPicker.launch("image/*") }) { Icon(Icons.Default.AddPhotoAlternate, "Add logo", tint = Color.White) }
-                IconButton(onClick = { showBrand = !showBrand }) { Icon(Icons.Default.Tune, "Branding", tint = Color.White) }
+                val decoded = withContext(Dispatchers.IO) {
+                    queueManager.decodeBitmap(
+                        path = activeSlide.filePath,
+                        rotationDegrees = activeSlide.rotationDegrees
+                    )
+                }
+                if (decoded != null) {
+                    currentSlideBitmap = decoded
+                }
             }
-            if (showBrand) {
-                OutlinedTextField(value = channel, onValueChange = { channel = it }, label = { Text("Channel name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+            fun syncSlidesFromQueue() {
+                slidesState.clear()
+                slidesState.addAll(queueManager.slides)
+                currentSlideIndex = queueManager.currentIndex
+                slideLoadToken++
             }
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(3f).fillMaxHeight().background(Color(0xFFF5F5F5), RoundedCornerShape(12.dp))) {
-                    if (images.isNotEmpty()) {
-                        val bitmap = remember(images[current]) { runCatching {
-                            context.contentResolver.openInputStream(images[current])?.use { BitmapFactory.decodeStream(it) }
-                        }.getOrNull() }
-                        if (bitmap != null) Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
-                        else Text("Unable to preview image", Modifier.align(Alignment.Center), color = Color.DarkGray)
-                    } else {
-                        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.Collections, null, tint = Color.Gray, modifier = Modifier.size(42.dp))
-                            Text("PRESENTATION AREA", color = Color.DarkGray, fontWeight = FontWeight.Bold)
-                            Text("Add images or PDF slides", color = Color.Gray, fontSize = 11.sp)
-                            Button(onClick = { imagePicker.launch("image/*") }) { Text("Import Images") }
-                        }
+
+            fun persistCurrentProject() {
+                val proj = activeProject ?: return
+                scope.launch(Dispatchers.IO) {
+                    val updated = proj.copy(
+                        channelName = branding.channelName,
+                        tagline = branding.tagline,
+                        footerText = branding.footerText,
+                        slideUrisJson = repository.encodePaths(queueManager.slides.map { it.filePath }),
+                        lastSlideIndex = queueManager.currentIndex,
+                        lastRecordingPath = recordingState.outputFilePath ?: proj.lastRecordingPath
+                    )
+                    repository.saveProject(updated)
+                    withContext(Dispatchers.Main) {
+                        activeProject = updated
                     }
-                    Canvas(Modifier.fillMaxSize().pointerInput(penMode, eraseMode, penColor, penWidth) {
-                        detectDragGestures(
-                            onDragStart = { activePoints = listOf(it) },
-                            onDrag = { change, _ -> activePoints = activePoints + change.position },
-                            onDragEnd = {
-                                if (activePoints.isNotEmpty()) {
-                                    if (eraseMode) {
-                                        val p = activePoints.last()
-                                        strokes.removeAll { stroke -> stroke.points.any { (it - p).getDistance() < 35f } }
-                                    } else strokes.add(Stroke(activePoints, penColor, penWidth))
+                }
+            }
+
+            val mediaPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    scope.launch {
+                        val added = withContext(Dispatchers.IO) {
+                            uris.mapNotNull { uri ->
+                                repository.copyMediaToLocalCache(uri)?.let { path ->
+                                    SlideItem(id = UUID.randomUUID().toString(), filePath = path)
                                 }
-                                activePoints = emptyList()
                             }
+                        }
+                        queueManager.addSlides(added)
+                        syncSlidesFromQueue()
+                        persistCurrentProject()
+                    }
+                }
+            }
+
+            var pendingOutputFile by remember { mutableStateOf<File?>(null) }
+
+            val projectionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                val outFile = pendingOutputFile
+                if (result.resultCode == Activity.RESULT_OK && result.data != null && outFile != null) {
+                    val (w, h) = preferences.resolveDimensions()
+                    val hasMicPerm = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                        action = ScreenCaptureService.ACTION_START
+                        putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                        putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, result.data)
+                        putExtra(ScreenCaptureService.EXTRA_WIDTH, w)
+                        putExtra(ScreenCaptureService.EXTRA_HEIGHT, h)
+                        putExtra(ScreenCaptureService.EXTRA_FPS, preferences.fps)
+                        putExtra(ScreenCaptureService.EXTRA_BITRATE, preferences.videoBitrateMbps)
+                        putExtra(ScreenCaptureService.EXTRA_HEVC, preferences.useHevcIfAvailable)
+                        putExtra(ScreenCaptureService.EXTRA_RECORD_MIC, preferences.micEnabled && hasMicPerm)
+                        putExtra(ScreenCaptureService.EXTRA_OUTPUT_PATH, outFile.absolutePath)
+                    }
+                    ContextCompat.startForegroundService(this, serviceIntent)
+                } else {
+                    recordingEngine.stopRecording {}
+                    Toast.makeText(this, "Screen recording permission cancelled", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            val runtimePermissionsLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { grants ->
+                val cameraGranted = grants[Manifest.permission.CAMERA] == true ||
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (!cameraGranted) {
+                    Toast.makeText(this, "Camera permission needed for Face Cam", Toast.LENGTH_SHORT).show()
+                }
+                val pm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                projectionLauncher.launch(pm.createScreenCaptureIntent())
+            }
+
+            fun requestPermissionsAndLaunchProjection(outFile: File) {
+                pendingOutputFile = outFile
+                val needed = buildList {
+                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        add(Manifest.permission.CAMERA)
+                    }
+                    if (preferences.micEnabled && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        add(Manifest.permission.RECORD_AUDIO)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                if (needed.isEmpty()) {
+                    val pm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    projectionLauncher.launch(pm.createScreenCaptureIntent())
+                } else {
+                    runtimePermissionsLauncher.launch(needed.toTypedArray())
+                }
+            }
+
+            StudioTheme(darkTheme = preferences.darkTheme) {
+                when (currentRoute) {
+                    "dashboard" -> {
+                        DashboardScreen(
+                            projects = projects,
+                            onCreateProject = { title, channel, tagline ->
+                                scope.launch {
+                                    val entity = StudioProjectEntity(
+                                        id = UUID.randomUUID().toString(),
+                                        title = title,
+                                        channelName = channel,
+                                        tagline = tagline,
+                                        footerText = "LIKE · SUBSCRIBE · SHARE",
+                                        slideUrisJson = "[]"
+                                    )
+                                    repository.saveProject(entity)
+                                    activeProject = entity
+                                    branding = BrandingConfig(channelName = channel, tagline = tagline)
+                                    while (queueManager.slides.isNotEmpty()) queueManager.removeSlideAt(0)
+                                    syncSlidesFromQueue()
+                                    drawingEngine.clearAll()
+                                    currentRoute = "studio"
+                                }
+                            },
+                            onOpenProject = { project ->
+                                activeProject = project
+                                branding = BrandingConfig(
+                                    channelName = project.channelName,
+                                    tagline = project.tagline,
+                                    footerText = project.footerText
+                                )
+                                val paths = repository.decodePaths(project.slideUrisJson)
+                                val restored = paths.map { SlideItem(UUID.randomUUID().toString(), it) }
+                                while (queueManager.slides.isNotEmpty()) queueManager.removeSlideAt(0)
+                                queueManager.addSlides(restored)
+                                queueManager.selectSlide(project.lastSlideIndex)
+                                syncSlidesFromQueue()
+                                currentRoute = "studio"
+                            },
+                            onDeleteProject = { project ->
+                                scope.launch { repository.deleteProject(project) }
+                            },
+                            onOpenSettings = { currentRoute = "settings" }
                         )
-                    }) {
-                        (strokes.toList() + listOfNotNull(if (activePoints.isNotEmpty()) Stroke(activePoints, penColor, penWidth) else null)).forEach { s ->
-                            if (s.points.size > 1) {
-                                val path = Path().apply { moveTo(s.points.first().x, s.points.first().y); s.points.drop(1).forEach { lineTo(it.x, it.y) } }
-                                drawPath(path, s.color, style = androidx.compose.ui.graphics.drawscope.Stroke(s.width, cap = StrokeCap.Round))
-                            }
-                        }
                     }
-                    if (images.isNotEmpty()) {
-                        Text("${current + 1}/${images.size}", Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color.Black.copy(.65f), RoundedCornerShape(8.dp)).padding(7.dp), color = Color.White, fontSize = 11.sp)
+
+                    "settings" -> {
+                        SettingsScreen(
+                            preferences = preferences,
+                            onUpdatePreferences = { updater ->
+                                scope.launch { settingsStore.updatePreferences(updater) }
+                            },
+                            onBack = { currentRoute = if (activeProject != null) "studio" else "dashboard" }
+                        )
                     }
-                }
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.fillMaxWidth().weight(1f).background(Panel, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                        if (faceCam) CameraPreview(Modifier.fillMaxSize())
-                        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.Face, null, tint = Color.White, modifier = Modifier.size(30.dp))
-                            Text("FACE CAM", color = Color.White, fontSize = 10.sp)
-                            TextButton(onClick = {
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) faceCam = true
-                                else cameraPermission.launch(Manifest.permission.CAMERA)
-                            }) { Text("Enable") }
-                        }
+
+                    else -> {
+                        StudioRecordingScreen(
+                            projectTitle = activeProject?.title ?: "Smart Creator Studio",
+                            branding = branding,
+                            onUpdateBranding = {
+                                branding = it
+                                persistCurrentProject()
+                            },
+                            faceCam = faceCam,
+                            onUpdateFaceCam = { faceCam = it },
+                            preferences = preferences,
+                            slides = slidesState,
+                            currentSlideIndex = currentSlideIndex,
+                            currentSlideBitmap = currentSlideBitmap,
+                            drawingEngine = drawingEngine,
+                            recordingState = recordingState,
+                            onPickSlides = {
+                                mediaPickerLauncher.launch(arrayOf("image/*", "application/pdf"))
+                            },
+                            onPrevSlide = {
+                                queueManager.previousSlide()
+                                syncSlidesFromQueue()
+                            },
+                            onNextSlide = {
+                                queueManager.nextSlide()
+                                syncSlidesFromQueue()
+                            },
+                            onStartOrResume = {
+                                if (recordingState.phase == RecordingPhase.PAUSED) {
+                                    recordingEngine.togglePauseResume()
+                                    val resumeIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                                        action = ScreenCaptureService.ACTION_RESUME
+                                    }
+                                    startService(resumeIntent)
+                                } else {
+                                    recordingEngine.startRecordingWithCountdown(preferences.countdownSeconds) { outFile ->
+                                        requestPermissionsAndLaunchProjection(outFile)
+                                    }
+                                }
+                            },
+                            onPause = {
+                                recordingEngine.togglePauseResume()
+                                val pauseIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                                    action = ScreenCaptureService.ACTION_PAUSE
+                                }
+                                startService(pauseIntent)
+                            },
+                            onConfirmStop = {
+                                recordingEngine.stopRecording { path ->
+                                    val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                                        action = ScreenCaptureService.ACTION_STOP
+                                    }
+                                    startService(stopIntent)
+                                    if (path != null) {
+                                        scope.launch {
+                                            val file = File(path)
+                                            // Wait briefly for MediaMuxer to finish writing MP4
+                                            var attempts = 0
+                                            while (attempts < 12 && (!file.exists() || file.length() <= 0L)) {
+                                                delay(250L)
+                                                attempts++
+                                            }
+                                            val exportedUri = withContext(Dispatchers.IO) {
+                                                exportManager.exportVideoToGallery(file)
+                                            }
+                                            if (exportedUri != null) {
+                                                Toast.makeText(
+                                                    this@MainActivity,
+                                                    "MP4 Saved to Gallery (Movies/SmartCreatorStudio)",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            } else {
+                                                Toast.makeText(
+                                                    this@MainActivity,
+                                                    "Recording stopped; check app storage or grant screen permission.",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                    persistCurrentProject()
+                                }
+                            },
+                            onSaveProject = {
+                                persistCurrentProject()
+                                Toast.makeText(this, "Project saved", Toast.LENGTH_SHORT).show()
+                            },
+                            onBackToDashboard = { currentRoute = "dashboard" }
+                        )
                     }
-                    Box(Modifier.weight(1f).fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.PhotoLibrary, null, tint = Color.White)
-                            Text("SLIDES", color = Color.White, fontSize = 10.sp)
-                            Text("${images.size} images", color = Color.LightGray, fontSize = 9.sp)
-                            Row {
-                                IconButton(onClick = { if (images.isNotEmpty()) current = (current - 1).coerceAtLeast(0) }) { Icon(Icons.Default.ChevronLeft, null, tint = Color.White) }
-                                IconButton(onClick = { if (images.isNotEmpty()) current = (current + 1).coerceAtMost(images.lastIndex) }) { Icon(Icons.Default.ChevronRight, null, tint = Color.White) }
-                            }
-                        }
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AssistChip(onClick = { imagePicker.launch("image/*") }, label = { Text("Images") }, leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, null) })
-                AssistChip(onClick = { penMode = !penMode; eraseMode = false }, label = { Text(if (penMode) "Pen ON" else "Pen") }, leadingIcon = { Icon(Icons.Default.Edit, null) })
-                AssistChip(onClick = { eraseMode = !eraseMode; penMode = false }, label = { Text(if (eraseMode) "Eraser ON" else "Eraser") }, leadingIcon = { Icon(Icons.Default.AutoFixNormal, null) })
-                AssistChip(onClick = { strokes.clear() }, label = { Text("Clear ink") }, leadingIcon = { Icon(Icons.Default.Delete, null) })
-                AssistChip(onClick = { faceSize = (faceSize + 20f).coerceAtMost(220f) }, label = { Text("Face size +") }, leadingIcon = { Icon(Icons.Default.Face, null) })
-                AssistChip(onClick = { showFooter = !showFooter }, label = { Text("Footer") }, leadingIcon = { Icon(Icons.Default.TextFields, null) })
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(listOf(Color.Red, Color.Blue, Color(0xFF00A86B), Color.Yellow, Color.Black, Color.Magenta)) { _, c ->
-                    Box(Modifier.size(25.dp).background(c, CircleShape).border(1.dp, Color.White, CircleShape).pointerInput(c) { detectTapGestures { penColor = c } })
-                }
-                item { Text("Pen width", color = Color.White, modifier = Modifier.padding(5.dp)) }
-                item { Slider(value = penWidth, onValueChange = { penWidth = it }, valueRange = 2f..18f, modifier = Modifier.width(110.dp)) }
-            }
-            if (showFooter) OutlinedTextField(value = footer, onValueChange = { footer = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Footer text") })
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text(status, color = Color.LightGray, fontSize = 10.sp, modifier = Modifier.weight(1f))
-                Button(onClick = { recording = !recording; status = if (recording) "Recording UI state ON (capture engine not yet connected)" else "Recording stopped" }, colors = ButtonDefaults.buttonColors(containerColor = if (recording) Color.Red else Accent)) {
-                    Icon(if (recording) Icons.Default.Stop else Icons.Default.FiberManualRecord, null)
-                    Spacer(Modifier.width(5.dp)); Text(if (recording) "STOP" else "REC")
                 }
             }
         }
     }
-}
-
-@Composable
-private fun CameraPreview(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    AndroidView(modifier = modifier, factory = { ctx ->
-        val view = PreviewView(ctx)
-        val future = ProcessCameraProvider.getInstance(ctx)
-        future.addListener({
-            runCatching {
-                val provider = future.get()
-                val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
-                provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, preview)
-            }
-        }, ContextCompat.getMainExecutor(ctx))
-        view
-    })
 }
