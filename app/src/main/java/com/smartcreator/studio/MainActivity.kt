@@ -283,7 +283,9 @@ class MainActivity : ComponentActivity() {
                                 persistCurrentProject()
                             },
                             faceCam = faceCam,
-                            onUpdateFaceCam = { updatedFaceCam: FaceCamConfig -> faceCam = updatedFaceCam },
+                            onUpdateFaceCam = { updatedFaceCam: FaceCamConfig ->
+                                faceCam = updatedFaceCam
+                            },
                             preferences = preferences,
                             slides = slidesState,
                             currentSlideIndex = currentSlideIndex,
@@ -360,9 +362,11 @@ class MainActivity : ComponentActivity() {
                                 persistCurrentProject()
                                 Toast.makeText(this, "Project saved", Toast.LENGTH_SHORT).show()
                             },
-                            onBackToDashboard = { currentRoute = "dashboard" }
+                                                        onBackToDashboard = { currentRoute = "dashboard" }
                         )
                     }
                 }
             }
-     
+        }
+    }
+}
