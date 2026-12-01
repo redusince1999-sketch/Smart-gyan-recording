@@ -362,9 +362,9 @@ class MainActivity : ComponentActivity() {
                                 persistCurrentProject()
                                 Toast.makeText(this, "Project saved", Toast.LENGTH_SHORT).show()
                             },
-                                                        onBackToDashboard = { currentRoute = "dashboard" }
+                            onBackToDashboard = { currentRoute = "dashboard" }
                         )
-                    }
+                   }
                 }
             }
         }
