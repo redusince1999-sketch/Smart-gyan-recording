@@ -37,6 +37,7 @@ import com.smartcreator.studio.presentation.ImageQueueManager
 import com.smartcreator.studio.presentation.SlideItem
 import com.smartcreator.studio.recording.RecordingEngine
 import com.smartcreator.studio.recording.RecordingPhase
+import com.smartcreator.studio.recording.RecordingSessionState
 import com.smartcreator.studio.recording.ScreenCaptureService
 import com.smartcreator.studio.ui.dashboard.DashboardScreen
 import com.smartcreator.studio.ui.settings.SettingsScreen
@@ -62,37 +63,39 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val scope = rememberCoroutineScope()
-            val projects by repository.observeProjects().collectAsState(initial = emptyList())
-            val preferences by settingsStore.preferencesFlow.collectAsState(initial = StudioPreferences())
+            val projects: List<StudioProjectEntity> by repository.observeProjects()
+                .collectAsState(initial = emptyList())
+            val preferences: StudioPreferences by settingsStore.preferencesFlow
+                .collectAsState(initial = StudioPreferences())
 
             val recordingEngine = remember { RecordingEngine(this, lifecycleScope) }
-            val recordingState by recordingEngine.state.collectAsState()
+            val recordingState: RecordingSessionState by recordingEngine.state
+                .collectAsState(initial = RecordingSessionState())
 
-            var currentRoute by remember { mutableStateOf("dashboard") }
-            var activeProject by remember { mutableStateOf<StudioProjectEntity?>(null) }
+            var currentRoute: String by remember { mutableStateOf("dashboard") }
+            var activeProject: StudioProjectEntity? by remember { mutableStateOf(null) }
 
-            var branding by remember { mutableStateOf(BrandingConfig()) }
-            var faceCam by remember { mutableStateOf(FaceCamConfig()) }
+            var branding: BrandingConfig by remember { mutableStateOf(BrandingConfig()) }
+            var faceCam: FaceCamConfig by remember { mutableStateOf(FaceCamConfig()) }
 
             val queueManager = remember { ImageQueueManager() }
             val slidesState = remember { mutableStateListOf<SlideItem>() }
-            var currentSlideIndex by remember { mutableStateOf(0) }
-            var currentSlideBitmap by remember { mutableStateOf<Bitmap?>(null) }
-            var slideLoadToken by remember { mutableStateOf(0) }
+            var currentSlideIndex: Int by remember { mutableStateOf(0) }
+            var currentSlideBitmap: Bitmap? by remember { mutableStateOf(null) }
+            var slideLoadToken: Int by remember { mutableStateOf(0) }
 
             val drawingEngine = remember { DrawingCanvasEngine() }
 
             LaunchedEffect(currentSlideIndex, slidesState.size, slideLoadToken) {
-                val activeSlide = queueManager.currentSlide()
+                val activeSlide: SlideItem? = queueManager.currentSlide()
                 if (activeSlide == null) {
                     currentSlideBitmap = null
                     return@LaunchedEffect
                 }
-                // Show cached bitmap immediately for zero-lag sliding
-                queueManager.getCachedBitmap(activeSlide)?.let { cached ->
+                queueManager.getCachedBitmap(activeSlide)?.let { cached: Bitmap ->
                     currentSlideBitmap = cached
                 }
-                val decoded = withContext(Dispatchers.IO) {
+                val decoded: Bitmap? = withContext(Dispatchers.IO) {
                     queueManager.decodeBitmap(
                         path = activeSlide.filePath,
                         rotationDegrees = activeSlide.rotationDegrees
@@ -111,9 +114,9 @@ class MainActivity : ComponentActivity() {
             }
 
             fun persistCurrentProject() {
-                val proj = activeProject ?: return
+                val proj: StudioProjectEntity = activeProject ?: return
                 scope.launch(Dispatchers.IO) {
-                    val updated = proj.copy(
+                    val updated: StudioProjectEntity = proj.copy(
                         channelName = branding.channelName,
                         tagline = branding.tagline,
                         footerText = branding.footerText,
@@ -133,9 +136,9 @@ class MainActivity : ComponentActivity() {
             ) { uris ->
                 if (uris.isNotEmpty()) {
                     scope.launch {
-                        val added = withContext(Dispatchers.IO) {
+                        val added: List<SlideItem> = withContext(Dispatchers.IO) {
                             uris.mapNotNull { uri ->
-                                repository.copyMediaToLocalCache(uri)?.let { path ->
+                                repository.copyMediaToLocalCache(uri)?.let { path: String ->
                                     SlideItem(id = UUID.randomUUID().toString(), filePath = path)
                                 }
                             }
@@ -147,15 +150,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            var pendingOutputFile by remember { mutableStateOf<File?>(null) }
+            var pendingOutputFile: File? by remember { mutableStateOf(null) }
 
             val projectionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult()
             ) { result ->
-                val outFile = pendingOutputFile
+                val outFile: File? = pendingOutputFile
                 if (result.resultCode == Activity.RESULT_OK && result.data != null && outFile != null) {
-                    val (w, h) = preferences.resolveDimensions()
-                    val hasMicPerm = ContextCompat.checkSelfPermission(
+                    val (w: Int, h: Int) = preferences.resolveDimensions()
+                    val hasMicPerm: Boolean = ContextCompat.checkSelfPermission(
                         this,
                         Manifest.permission.RECORD_AUDIO
                     ) == PackageManager.PERMISSION_GRANTED
@@ -173,15 +176,15 @@ class MainActivity : ComponentActivity() {
                     }
                     ContextCompat.startForegroundService(this, serviceIntent)
                 } else {
-                    recordingEngine.stopRecording {}
+                    recordingEngine.stopRecording { _: String? -> }
                     Toast.makeText(this, "Screen recording permission cancelled", Toast.LENGTH_SHORT).show()
                 }
             }
 
             val runtimePermissionsLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions()
-            ) { grants ->
-                val cameraGranted = grants[Manifest.permission.CAMERA] == true ||
+            ) { grants: Map<String, Boolean> ->
+                val cameraGranted: Boolean = grants[Manifest.permission.CAMERA] == true ||
                     ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 if (!cameraGranted) {
                     Toast.makeText(this, "Camera permission needed for Face Cam", Toast.LENGTH_SHORT).show()
@@ -192,7 +195,7 @@ class MainActivity : ComponentActivity() {
 
             fun requestPermissionsAndLaunchProjection(outFile: File) {
                 pendingOutputFile = outFile
-                val needed = buildList {
+                val needed: List<String> = buildList {
                     if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                         add(Manifest.permission.CAMERA)
                     }
@@ -218,7 +221,7 @@ class MainActivity : ComponentActivity() {
                     "dashboard" -> {
                         DashboardScreen(
                             projects = projects,
-                            onCreateProject = { title, channel, tagline ->
+                            onCreateProject = { title: String, channel: String, tagline: String ->
                                 scope.launch {
                                     val entity = StudioProjectEntity(
                                         id = UUID.randomUUID().toString(),
@@ -237,22 +240,24 @@ class MainActivity : ComponentActivity() {
                                     currentRoute = "studio"
                                 }
                             },
-                            onOpenProject = { project ->
+                            onOpenProject = { project: StudioProjectEntity ->
                                 activeProject = project
                                 branding = BrandingConfig(
                                     channelName = project.channelName,
                                     tagline = project.tagline,
                                     footerText = project.footerText
                                 )
-                                val paths = repository.decodePaths(project.slideUrisJson)
-                                val restored = paths.map { SlideItem(UUID.randomUUID().toString(), it) }
+                                val paths: List<String> = repository.decodePaths(project.slideUrisJson)
+                                val restored: List<SlideItem> = paths.map { path: String ->
+                                    SlideItem(id = UUID.randomUUID().toString(), filePath = path)
+                                }
                                 while (queueManager.slides.isNotEmpty()) queueManager.removeSlideAt(0)
                                 queueManager.addSlides(restored)
                                 queueManager.selectSlide(project.lastSlideIndex)
                                 syncSlidesFromQueue()
                                 currentRoute = "studio"
                             },
-                            onDeleteProject = { project ->
+                            onDeleteProject = { project: StudioProjectEntity ->
                                 scope.launch { repository.deleteProject(project) }
                             },
                             onOpenSettings = { currentRoute = "settings" }
@@ -262,7 +267,7 @@ class MainActivity : ComponentActivity() {
                     "settings" -> {
                         SettingsScreen(
                             preferences = preferences,
-                            onUpdatePreferences = { updater ->
+                            onUpdatePreferences = { updater: (StudioPreferences) -> StudioPreferences ->
                                 scope.launch { settingsStore.updatePreferences(updater) }
                             },
                             onBack = { currentRoute = if (activeProject != null) "studio" else "dashboard" }
@@ -273,12 +278,12 @@ class MainActivity : ComponentActivity() {
                         StudioRecordingScreen(
                             projectTitle = activeProject?.title ?: "Smart Creator Studio",
                             branding = branding,
-                            onUpdateBranding = {
-                                branding = it
+                            onUpdateBranding = { updatedBranding: BrandingConfig ->
+                                branding = updatedBranding
                                 persistCurrentProject()
                             },
                             faceCam = faceCam,
-                            onUpdateFaceCam = { faceCam = it },
+                            onUpdateFaceCam = { updatedFaceCam: FaceCamConfig -> faceCam = updatedFaceCam },
                             preferences = preferences,
                             slides = slidesState,
                             currentSlideIndex = currentSlideIndex,
@@ -304,7 +309,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     startService(resumeIntent)
                                 } else {
-                                    recordingEngine.startRecordingWithCountdown(preferences.countdownSeconds) { outFile ->
+                                    recordingEngine.startRecordingWithCountdown(preferences.countdownSeconds) { outFile: File ->
                                         requestPermissionsAndLaunchProjection(outFile)
                                     }
                                 }
@@ -317,15 +322,14 @@ class MainActivity : ComponentActivity() {
                                 startService(pauseIntent)
                             },
                             onConfirmStop = {
-                                recordingEngine.stopRecording { path ->
+                                recordingEngine.stopRecording { path: String? ->
                                     val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
                                         action = ScreenCaptureService.ACTION_STOP
                                     }
                                     startService(stopIntent)
-                                    if (path != null) {
+                                    if (!path.isNullOrBlank()) {
                                         scope.launch {
                                             val file = File(path)
-                                            // Wait briefly for MediaMuxer to finish writing MP4
                                             var attempts = 0
                                             while (attempts < 12 && (!file.exists() || file.length() <= 0L)) {
                                                 delay(250L)
@@ -361,6 +365,4 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-    }
-}
+     
